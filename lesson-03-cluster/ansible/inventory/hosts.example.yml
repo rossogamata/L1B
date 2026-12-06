@@ -1,4 +1,5 @@
 ---
+# Documentation-only addresses (TEST-NET); replace with manually assigned VM IPs.
 all:
   children:
     k8s_cluster:

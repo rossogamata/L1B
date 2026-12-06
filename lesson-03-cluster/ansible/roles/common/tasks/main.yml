@@ -1,11 +1,11 @@
 ---
-- name: Require Ubuntu 24.04 amd64 cloud images
+- name: Require supported Ubuntu cloud images
   ansible.builtin.assert:
     that:
       - ansible_distribution == "Ubuntu"
-      - ansible_distribution_release == "noble"
+      - ansible_distribution_release in ["jammy", "noble"]
       - ansible_architecture == "x86_64"
-    fail_msg: "This example targets Ubuntu 24.04 (noble) on amd64."
+    fail_msg: "This example targets Ubuntu 22.04 (jammy) or 24.04 (noble) on amd64."
 
 - name: Disable active swap for kubelet
   ansible.builtin.command:

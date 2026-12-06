@@ -1,18 +1,5 @@
 locals {
   ssh_public_key = trimspace(file(pathexpand(var.ssh_public_key_path)))
-
-  control_plane_hosts = {
-    (var.control_plane_name) = {
-      ansible_host = var.nodes[var.control_plane_name].ipv4
-    }
-  }
-
-  worker_hosts = {
-    for name, node in var.nodes : name => {
-      ansible_host = node.ipv4
-    }
-    if name != var.control_plane_name
-  }
 }
 
 resource "proxmox_virtual_environment_vm" "k8s_node" {
@@ -21,11 +8,14 @@ resource "proxmox_virtual_environment_vm" "k8s_node" {
   description = "L1B Kubernetes training node managed by Terraform"
   node_name   = var.pve_node_name
   vm_id       = each.value.vm_id
+  started     = false
   tags        = ["l1b", "kubernetes", "terraform"]
 
   clone {
-    vm_id = var.cloud_init_template_id
-    full  = true
+    vm_id        = var.cloud_init_template_id
+    node_name    = var.template_node_name
+    datastore_id = var.target_datastore_id
+    full         = true
   }
 
   cpu {
@@ -37,30 +27,22 @@ resource "proxmox_virtual_environment_vm" "k8s_node" {
   }
 
   agent {
-    enabled = true
+    enabled = false
   }
 
   initialization {
-    dns {
-      servers = var.dns_servers
-    }
-
-    ip_config {
-      ipv4 {
-        address = "${each.value.ipv4}/${var.ipv4_prefix}"
-        gateway = var.gateway
-      }
-    }
+    datastore_id = var.target_datastore_id
 
     user_account {
       username = var.vm_username
+      password = var.vm_password
       keys     = [local.ssh_public_key]
     }
   }
 
-  network_device {
-    bridge = var.bridge
-  }
-
   stop_on_destroy = true
+
+  lifecycle {
+    ignore_changes = [started]
+  }
 }

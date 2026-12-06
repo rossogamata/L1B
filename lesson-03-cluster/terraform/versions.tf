@@ -11,4 +11,6 @@ terraform {
 
 provider "proxmox" {
   endpoint = var.proxmox_endpoint
+  # Temporary for the isolated course lab's untrusted Proxmox certificate.
+  insecure = true
 }

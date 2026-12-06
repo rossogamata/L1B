@@ -101,21 +101,21 @@ flowchart LR
 | `l1b-worker1` | Worker | 2 vCPU, 2–4 GiB RAM |
 | `l1b-worker2` | Worker | 2 vCPU, 2–4 GiB RAM |
 
-Це стартові орієнтири, не універсальна production-конфігурація. Перевірити доступну пам'ять і CPU на Proxmox; лишити ресурсний запас для хоста. Для всіх вузлів заздалегідь визначити унікальні VM ID, імена, IP-адреси, шлюз, DNS, storage та Linux bridge/VLAN.
+Це стартові орієнтири, не універсальна production-конфігурація. Перевірити доступну пам'ять і CPU на Proxmox; лишити ресурсний запас для хоста. Для вузлів визначити унікальні VM ID, імена та storage. Цей приклад створює VM вимкненими й не задає IP, DNS чи мережевий пристрій Terraform-ом; мережу та адреси налаштовує адміністратор вручну у Proxmox/гостьовій ОС. До Ansible-запуску вузли мають бачити один одного, мати DNS і доступ до репозиторіїв. `template_node_name` має вказувати на вузол, де справді розміщений шаблон, а `pve_node_name` — на вузол, куди Terraform створюватиме VM. Для різних source/destination вузлів задайте datastore призначення, доступний на цільовому вузлі.
 
 Перед початком я перевіряю:
 
 1. Версію Proxmox VE (`pveversion -v`) і сумісність із вибраною версією провайдера.
-2. Наявність cloud-init шаблону Linux із QEMU guest agent, SSH-доступом та придатним диском.
+2. Наявність cloud-init шаблону Linux із SSH-доступом та придатним диском.
 3. Мережеву зв'язність VM між собою й доступ до потрібних репозиторіїв та registry.
 4. Відсутність перетину між адресами вузлів, Pod CIDR і локальними мережами.
 5. Що доступ до API Proxmox маю лише я та адміністратори, а API Kubernetes не виставлений у публічний інтернет.
 
-Для прикладів нижче використано провайдер `bpg/proxmox`. Його вимоги до Proxmox VE змінюються між версіями: перевірити актуальну документацію провайдера перед практичним запуском. Якщо TLS-сертифікат Proxmox внутрішній, краще довірити його CA на робочій машині; не обходити перевірку сертифіката в постійній конфігурації.
+Для прикладів нижче використано провайдер `bpg/proxmox`. Його вимоги до Proxmox VE змінюються між версіями: перевірити актуальну документацію провайдера перед практичним запуском. Для поточної ізольованої лабораторії в прикладі тимчасово вимкнено перевірку TLS-сертифіката; не використовувати таку конфігурацію в production або через недовірену мережу. Надійний постійний варіант — довірити Proxmox CA або встановити сертифікат із SAN для endpoint.
 
 ### Terraform: опис VM
 
-Фрагмент `main.tf` показує структуру конфігурації для клонування підготовленого cloud-init шаблону. Номер шаблону, вузол Proxmox, storage, bridge, адреси й публічний SSH-ключ мають відповідати конкретній лабораторії.
+Фрагмент `main.tf` показує структуру конфігурації для клонування підготовленого cloud-init шаблону. Номер шаблону, вузол Proxmox, storage й публічний SSH-ключ мають відповідати конкретній лабораторії.
 
 ```hcl
 terraform {
@@ -129,6 +129,8 @@ terraform {
 
 provider "proxmox" {
   endpoint = var.proxmox_endpoint
+  # Тимчасово для ізольованої лабораторії із self-signed сертифікатом.
+  insecure = true
   # API token передається через PROXMOX_VE_API_TOKEN,
   # а не записується в цей файл.
 }
@@ -141,24 +143,25 @@ variable "pve_node" {
   type = string
 }
 
+variable "template_node_name" {
+  type = string
+}
+
 variable "template_vm_id" {
   type = number
 }
 
-variable "bridge" {
+variable "target_datastore_id" {
   type = string
-}
-
-variable "gateway" {
-  type = string
-}
-
-variable "cidr_prefix" {
-  type = number
 }
 
 variable "vm_username" {
   type = string
+}
+
+variable "vm_password" {
+  type      = string
+  sensitive = true
 }
 
 variable "ssh_public_key" {
@@ -168,7 +171,6 @@ variable "ssh_public_key" {
 variable "nodes" {
   type = map(object({
     vm_id     = number
-    ip        = string
     cores     = number
     memory_mb = number
   }))
@@ -179,11 +181,14 @@ resource "proxmox_virtual_environment_vm" "k8s_node" {
   name      = each.key
   vm_id     = each.value.vm_id
   node_name = var.pve_node
+  started   = false
   tags      = ["l1b", "terraform"]
 
   clone {
-    vm_id = var.template_vm_id
-    full  = true
+    vm_id        = var.template_vm_id
+    node_name    = var.template_node_name
+    datastore_id = var.target_datastore_id
+    full         = true
   }
 
   cpu {
@@ -195,32 +200,28 @@ resource "proxmox_virtual_environment_vm" "k8s_node" {
   }
 
   agent {
-    enabled = true
+    enabled = false
   }
 
   initialization {
-    ip_config {
-      ipv4 {
-        address = "${each.value.ip}/${var.cidr_prefix}"
-        gateway = var.gateway
-      }
-    }
+    datastore_id = var.target_datastore_id
 
     user_account {
       username = var.vm_username
+      password = var.vm_password
       keys     = [var.ssh_public_key]
     }
   }
 
-  network_device {
-    bridge = var.bridge
+  lifecycle {
+    ignore_changes = [started]
   }
 }
 ```
 
-Це навчальний шаблон, а не готовий файл для будь-якого Proxmox: cloud-init шаблон має підтримувати задані параметри, а значення `node_name`, `bridge`, VM ID, storage та адресацію потрібно звірити з вашим середовищем. Якщо в шаблоні не встановлено QEMU guest agent, його треба встановити в образі або вимкнути блок `agent` і не покладатися на автоматичне отримання IP від провайдера.
+Це навчальний шаблон, а не готовий файл для будь-якого Proxmox: значення `node_name`, VM ID та storage потрібно звірити з вашим середовищем. Terraform створює нові VM вимкненими й не задає IP/DNS, не очікує на QEMU Guest Agent і не генерує inventory. `ignore_changes = [started]` залишає подальше керування живленням адміністратору. Перевірте Hardware у Proxmox: мережевий пристрій може бути успадкований від шаблону; налаштуйте, додайте або видаліть NIC вручну, а потім призначте адреси через Cloud-Init у Proxmox або безпосередньо в гостьовій ОС. Запускайте VM лише після налаштування.
 
-Для локальних значень створіть `terraform.tfvars`, який не комітиться. У ньому я задаю `proxmox_endpoint` зі значенням URL свого Proxmox API; у матеріалах для Git використовуйте лише шаблонне значення, якщо репозиторій доступний публічно. Токен, паролі та приватний ключ не фіксуйте в Git. Сам API token передавайте через змінну середовища `PROXMOX_VE_API_TOKEN` або контрольоване сховище секретів. Не вмикайте `insecure = true` для постійної роботи.
+Для локальних значень створіть `terraform.tfvars`, який не комітиться. У ньому я задаю `proxmox_endpoint` зі значенням URL свого Proxmox API; у матеріалах для Git використовуйте лише шаблонне значення, якщо репозиторій доступний публічно. Токен, паролі та приватний ключ не фіксуйте в Git. API token передавайте через `PROXMOX_VE_API_TOKEN`, пароль cloud-init — через чутливу змінну `TF_VAR_vm_password` або сховище секретів. Значення пароля може зберігатися в Terraform state, тож захищайте state та резервні копії. API token має бути повним рядком `USER@REALM!TOKENID=SECRET`, не лише секретом/UUID і без префікса `PVEAPIToken=`. Для цієї лабораторії `insecure = true` використовується лише тимчасово та в довіреній мережі.
 
 Додайте локальні файли Terraform до `.gitignore`:
 
@@ -233,25 +234,22 @@ terraform.tfvars
 terraform.tfvars.json
 ```
 
-Приклад структури значень `nodes` (адреси `192.0.2.0/24` зарезервовані для документації — замінити на адресу виділеної лабораторної VLAN):
+Приклад структури `nodes`; IP-адреси не задаються в Terraform. Адреси налаштовуються вручну — статично або через DHCP — і записуються в ручний Ansible inventory:
 
 ```hcl
 nodes = {
   l1b-cp1 = {
     vm_id = 9101
-    ip = "192.0.2.10"
     cores = 2
     memory_mb = 4096
   }
   l1b-worker1 = {
     vm_id = 9102
-    ip = "192.0.2.11"
     cores = 2
     memory_mb = 3072
   }
   l1b-worker2 = {
     vm_id = 9103
-    ip = "192.0.2.12"
     cores = 2
     memory_mb = 3072
   }
@@ -269,14 +267,14 @@ terraform show tfplan
 terraform apply tfplan
 ```
 
-Перед `apply` я перевіряю план: чи створюються саме навчальні VM, чи не змінюються чужі ресурси й чи коректні імена/IP. Файли `terraform.tfstate*`, `tfplan` і `terraform.tfvars` не додають у Git. Terraform state може містити чутливу інформацію та метадані інфраструктури.
+Перед `apply` я перевіряю план: чи створюються саме навчальні VM, чи не змінюються чужі ресурси та чи коректні імена й VM ID. Файли `terraform.tfstate*`, `tfplan` і `terraform.tfvars` не додають у Git. Terraform state може містити чутливу інформацію та метадані інфраструктури.
 
 ### Ansible: підготовка вузлів і встановлення Kubernetes
 
 Після створення VM Ansible підключається до них через SSH. Інвентар задає групи, за якими playbook застосовує спільну підготовку, ініціалізацію control plane та приєднання worker-ів.
 
 ```yaml
-# inventory/hosts.yml — адреси замінити на видані лабораторією
+# Ручний inventory. Адреси TEST-NET наведено лише як placeholders.
 all:
   children:
     k8s_cluster:
@@ -297,7 +295,7 @@ all:
         ansible_become: true
 ```
 
-Приватний SSH-ключ залишається на моїй машині або в сховищі секретів. Не копіювати його до inventory чи Git.
+Замініть кожен `ansible_host` на фактичну адресу, призначену вручну. `192.0.2.0/24` — документаційна TEST-NET підмережа, з неї підключитися не можна. В inventory внесіть лише вузли, які реально створені, і переконайтеся, що SSH доступний з вашої машини. Приватний SSH-ключ залишається на моїй машині або в сховищі секретів. Не копіювати його до inventory чи Git.
 
 Приклад структури playbook:
 
