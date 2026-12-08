@@ -348,3 +348,229 @@ kubectl delete deployment first-web -n "$NAMESPACE" --ignore-not-found
 | ClusterIP перевірено; NodePort і LoadBalancer коректно порівняно | 3 |
 | Звіт, безпечне поводження з доступами та очищення ресурсів | 2 |
 | **Разом** | **20** |
+
+## Додаткові завдання: Sidecar та взаємодія між застосунками
+
+Цей розділ доповнює основну практичну роботу й не замінює попередні завдання. Виконуйте його у власному namespace. Максимальна оцінка за заняття залишається 20 балів; результати додаткових завдань долучіть до звіту, а викладач врахує їх у межах чинних критеріїв.
+
+### Завдання 1. Додати sidecar до наявного Deployment
+
+**Мета:** змінити вже створений Deployment `first-web`, додавши до кожного його Pod-а другий контейнер. Контейнер `status-writer` періодично створюватиме сторінку зі статусом, а nginx-контейнер `web` віддаватиме її через HTTP.
+
+У Kubernetes Pod може містити кілька контейнерів. Вони запускаються на одному вузлі, мають спільну мережу та можуть обмінюватися файлами через спільний том. У цьому завданні використовується `emptyDir`: кожен Pod матиме власний том, який зникне разом із Pod-ом.
+
+#### 1. Оновіть маніфест
+
+Відкрийте свій `deployment.yaml`. У наявному контейнері `web` додайте `volumeMounts`, потім додайте другий контейнер `status-writer` і том `shared-content` у секцію `spec.template.spec`. Збережіть наявні `metadata`, `selector`, `replicas` і labels. У полі `image` контейнера `web` залиште власний image, опублікований у попередньому завданні.
+
+Після змін секція Pod-шаблону має виглядати так:
+
+```yaml
+  template:
+    metadata:
+      labels:
+        app: first-web
+    spec:
+      containers:
+        - name: web
+          image: docker.io/myregistryuser/l1b-first-app:petrenko-v1
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 80
+              protocol: TCP
+          volumeMounts:
+            - name: shared-content
+              mountPath: /usr/share/nginx/html/status
+              readOnly: true
+        - name: status-writer
+          image: busybox:1.36
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              while true; do
+                now="$(date -u +%FT%TZ)"
+                printf '<!doctype html><html><body><h1>Статус від sidecar</h1><p>Оновлено: %s</p></body></html>\n' "$now" > /shared/index.html
+                echo "сторінку оновлено: $now"
+                sleep 10
+              done
+          volumeMounts:
+            - name: shared-content
+              mountPath: /shared
+      volumes:
+        - name: shared-content
+          emptyDir: {}
+```
+
+Замініть приклад `image` на власний образ. Відступи в YAML мають значення: `containers` і `volumes` — сусідні поля всередині `spec.template.spec`, а `volumeMounts` належать відповідним контейнерам.
+
+#### 2. Застосуйте зміни та перевірте обидва контейнери
+
+```bash
+kubectl apply -n "$NAMESPACE" -f deployment.yaml
+kubectl rollout status -n "$NAMESPACE" deployment/first-web
+kubectl get pods -n "$NAMESPACE" -l app=first-web
+```
+
+Дочекайтеся стану `2/2` для кожного Pod-а. Переконайтеся, що sidecar працює:
+
+```bash
+kubectl logs -n "$NAMESPACE" deployment/first-web \
+  -c status-writer --tail=5
+```
+
+#### 3. Продемонструйте результат через HTTP
+
+У першому вікні термінала запустіть port-forward:
+
+```bash
+kubectl port-forward -n "$NAMESPACE" deployment/first-web 8080:80
+```
+
+У другому вікні перевірте сторінку, яку створює sidecar і віддає nginx:
+
+```bash
+curl http://127.0.0.1:8080/status/
+sleep 11
+curl http://127.0.0.1:8080/status/
+```
+
+Час на сторінці має змінитися. Зупиніть port-forward через `Ctrl+C`.
+
+```mermaid
+flowchart LR
+    SW[status-writer sidecar] -->|записує index.html| V[emptyDir спільний том Pod-а]
+    V -->|змонтовано read-only| W[контейнер web / nginx]
+    C[Курсант через port-forward] -->|HTTP GET /status/| W
+```
+
+**Поясніть у звіті:** чому два контейнери в одному Pod-і можуть використовувати спільний файл; чому `emptyDir` не є постійним сховищем; чому кожна репліка `first-web` має власний `emptyDir`.
+
+### Завдання 2. Розгорнути другий Deployment і налаштувати взаємодію через Service
+
+**Мета:** створити Deployment `web-checker`, який звертається до вебзастосунку `first-web` за DNS-іменем Service. У цьому сценарії `web-checker` є клієнтом, а `first-web` — сервером.
+
+#### 1. Переконайтеся, що Service `first-web` існує
+
+Якщо ви виконали основну практичну частину про ClusterIP, перевірте наявний Service:
+
+```bash
+kubectl get service first-web -n "$NAMESPACE"
+kubectl get endpointslices -n "$NAMESPACE" \
+  -l kubernetes.io/service-name=first-web
+```
+
+Якщо Service ще не створено, збережіть цей маніфест у `service.yaml` і застосуйте його. Selector має відповідати labels Pod-ів Deployment `first-web`:
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: first-web
+spec:
+  type: ClusterIP
+  selector:
+    app: first-web
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
+```
+
+```bash
+kubectl apply -n "$NAMESPACE" -f service.yaml
+kubectl get endpointslices -n "$NAMESPACE" \
+  -l kubernetes.io/service-name=first-web
+```
+
+Перевірте, що EndpointSlice містить адреси готових Pod-ів. Якщо список порожній, зіставте Service selector із `spec.template.metadata.labels` у Deployment і переконайтеся, що Pod-и готові.
+
+#### 2. Створіть другий Deployment
+
+Створіть файл `web-checker.yaml`. Його Pod надсилатиме HTTP-запит до `http://first-web/` кожні 10 секунд і писатиме результат у журнал:
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web-checker
+  labels:
+    app: web-checker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: web-checker
+  template:
+    metadata:
+      labels:
+        app: web-checker
+    spec:
+      containers:
+        - name: checker
+          image: curlimages/curl:8.12.1
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              while true; do
+                echo "Запит до first-web: $(date -u +%FT%TZ)"
+                curl --fail --silent --show-error \
+                  --output /dev/null \
+                  --write-out 'HTTP %{http_code}\n' \
+                  http://first-web/
+                sleep 10
+              done
+```
+
+Застосуйте маніфест і дочекайтеся готовності:
+
+```bash
+kubectl apply -n "$NAMESPACE" -f web-checker.yaml
+kubectl rollout status -n "$NAMESPACE" deployment/web-checker
+kubectl get deployments,pods,services -n "$NAMESPACE" -o wide
+```
+
+Перевірте журнали клієнтського Deployment:
+
+```bash
+kubectl logs -n "$NAMESPACE" deployment/web-checker --since=2m
+```
+
+Очікуваний результат — повторювані рядки `HTTP 200`. Це підтверджує, що DNS-ім'я `first-web` знаходиться в межах namespace, а Service спрямовує запити до готових Pod-ів. Якщо Pod має `ImagePullBackOff`, перевірте події та доступність тестового image; за потреби запитайте викладача про дозволений образ.
+
+```mermaid
+flowchart LR
+    D[Deployment web-checker] --> C[Pod checker]
+    C -->|DNS first-web, HTTP :80| S[Service ClusterIP first-web]
+    S --> P1[Pod first-web 1]
+    S --> P2[Pod first-web 2]
+```
+
+#### 3. Перевірте поведінку Service
+
+У власному namespace тимчасово масштабуйте серверний Deployment до нуля, перегляньте EndpointSlice та журнали клієнта, а потім відновіть дві репліки:
+
+```bash
+kubectl scale deployment/first-web -n "$NAMESPACE" --replicas=0
+kubectl get endpointslices -n "$NAMESPACE" \
+  -l kubernetes.io/service-name=first-web
+kubectl logs -n "$NAMESPACE" deployment/web-checker --since=1m
+kubectl scale deployment/first-web -n "$NAMESPACE" --replicas=2
+kubectl rollout status -n "$NAMESPACE" deployment/first-web
+kubectl get endpointslices -n "$NAMESPACE" \
+  -l kubernetes.io/service-name=first-web
+```
+
+Поясніть, чому в Service тимчасово немає готових endpoint-ів, що спостерігає `web-checker`, і як змінюється EndpointSlice після відновлення Deployment. Потім перевірте журнали `web-checker` ще раз і переконайтеся, що запити знову успішні.
+
+**Додайте до звіту:** `web-checker.yaml`, результат перевірки EndpointSlice, фрагмент журналу з успішним HTTP-кодом і коротке пояснення маршруту запиту. Обидва Deployment-и й Service мають бути в одному namespace, тому достатньо короткого DNS-імені `first-web`. З іншого namespace використовували б повне ім'я `first-web.<namespace>.svc.cluster.local`.
+
+Після виконання видаліть створений у цьому додатковому завданні Deployment:
+
+```bash
+kubectl delete deployment web-checker -n "$NAMESPACE" --ignore-not-found
+```
+
+Service `first-web` і Deployment `first-web` очистіть командами з розділу «Завершення та очищення».
