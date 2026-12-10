@@ -11,7 +11,7 @@
 | 3 | Групове | Знайомство з Kubernetes | [Заняття 03](lessons/03-kubernetes-intro.md) |
 | 4 | Групове | Перші кроки з Docker та Kubernetes | [Заняття 04](lessons/04-cluster-and-first-app.md) |
 | 5 | Практичне | Публікація образу й запуск додатка в Kubernetes | [Заняття 05](lessons/05-first-kubernetes-app.md) |
-| 6 | Групове | Pod-и, ConfigMaps і Secrets | [Заняття 06](lessons/configs-and-secrets.md) |
+| 6 | Групове | Pod-и, ConfigMaps і Secrets | [Заняття 06](lessons/06-configs-and-secrets.md) |
 | 7 | Практичне | Створення й управління Pod-ами | [Заняття 07](lessons/07-pods-practice.md) |
 | 8 | Групове | Контролери Kubernetes | [Заняття 08](lessons/08-controllers.md) |
 | 9 | Практичне | Контролери, Job і CronJob | [Заняття 09](lessons/09-controllers-practice.md) |
