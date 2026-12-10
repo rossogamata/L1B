@@ -69,8 +69,17 @@ rules:
     resources: ["replicasets"]
     verbs: ["get", "list", "watch"]
   - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list", "watch", "create", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create"]
   - apiGroups: [""]
     resources: ["pods/log"]
     verbs: ["get"]
@@ -103,23 +112,25 @@ roleRef:
 EOF
 ```
 
-Role не дозволяє читати Secrets або змінювати RBAC. RoleBinding пов'язує саме Kubernetes-ім'я користувача із сертифіката — `CN` — з правами Role. Role та RoleBinding існують тільки в namespace курсанта.
+Role дозволяє керувати ConfigMap і Secret лише у власному namespace. Це необхідно для практичної роботи; через `get` курсант може прочитати Secret свого namespace, а право `pods/exec` дозволяє виконувати команди в його Pod-ах, зокрема читати змонтовані в них дані. Тому в навчальних прикладах використовуйте лише фіктивні значення. Role не дозволяє змінювати RBAC або читати ресурси інших namespace-ів. RoleBinding пов'язує саме Kubernetes-ім'я користувача із сертифіката — `CN` — з правами Role. Role та RoleBinding існують тільки в namespace курсанта.
 
 Перевірте ресурси:
 
 ```bash
 kubectl get role,rolebinding -n "$STUDENT"
 kubectl auth can-i create deployments -n "$STUDENT" --as="$STUDENT"
-kubectl auth can-i get secrets -n "$STUDENT" --as="$STUDENT"
+kubectl auth can-i create configmaps -n "$STUDENT" --as="$STUDENT"
+kubectl auth can-i create secrets -n "$STUDENT" --as="$STUDENT"
+kubectl auth can-i create pods/exec -n "$STUDENT" --as="$STUDENT"
 ```
 
-Очікується `yes` для створення Deployment і `no` для читання Secrets. Для `--as` адміністративному обліковому запису потрібне право `impersonate`; якщо його немає, перевірте доступ після створення kubeconfig у кроці 5.
+Очікується `yes` для всіх чотирьох перевірок. Для `--as` адміністративному обліковому запису потрібне право `impersonate`; якщо його немає, перевірте доступ після створення kubeconfig у кроці 5.
 
 ## 3. Курсант створює ключ і CSR на своєму комп'ютері
 
 Приватний ключ має створюватися на комп'ютері самого курсанта. Не генеруйте його на control-plane та не передавайте приватний ключ адміністратору.
 
-На комп'ютері курсанта в macOS Terminal задайте погоджене ім'я:
+На власному ПК у терміналі задайте погоджене ім'я:
 
 ```bash
 export STUDENT=shevchenko
