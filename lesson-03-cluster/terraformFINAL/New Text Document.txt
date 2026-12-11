@@ -1,0 +1,3 @@
+
+$env:PROXMOX_VE_USERNAME=""
+$env:PROXMOX_VE_PASSWORD=""
